@@ -1,5 +1,6 @@
 'use client'
 import { useEffect, useState } from 'react'
+import { DropLink } from './drop-link'
 import type { Account } from './storage'
 
 type Photo = { id: string; created: number }
@@ -51,6 +52,7 @@ export function PhotoInbox({ account, captureUrl, onSignIn, onAdd }: {
         <p>Open <a href={captureUrl}>the capture page</a> on your phone and sign in as <strong>@{account.username}</strong>.</p>
         {captureUrl && <p className="capture-url">{captureUrl}</p>}
       </>}
+      {!sharedLab && <DropLink/>}
       {issue && <p role="status">{issue}</p>}
       {addIssue && <p role="alert">{addIssue}</p>}
       {photos.length ? <ul>{photos.map(photo => <li key={photo.id}>

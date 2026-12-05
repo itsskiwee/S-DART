@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { readLimitedPhotoBody, savePhoto } from '../../photo-store'
 import { currentAccount, database, isSameOrigin } from '../../storage'
 
 const failure = (error: string, status: number) => Response.json({ error }, { status })
@@ -23,27 +23,8 @@ export async function POST(request: Request) {
   if (!account) return failure('Sign in to upload a photo.', 401)
   const type = request.headers.get('content-type')
   if (type !== 'image/jpeg') return failure('Upload a JPEG photo.', 415)
-  const reader = request.body?.getReader()
-  if (!reader) return failure('Choose a photo first.', 400)
-  let length = 0
-  const chunks: Uint8Array[] = []
-  try {
-    while (true) {
-      const result = await reader.read()
-      if (result.done) break
-      length += result.value.length
-      if (length > maxBytes) {
-        await reader.cancel()
-        return failure('Choose a photo smaller than 4 MB.', 413)
-      }
-      chunks.push(result.value)
-    }
-  } finally { reader.releaseLock() }
-  const bytes = Buffer.concat(chunks)
+  const bytes = await readLimitedPhotoBody(request, maxBytes)
+  if (!bytes) return failure('Choose a photo smaller than 4 MB.', 413)
   if (bytes[0] !== 255 || bytes[1] !== 216 || bytes[2] !== 255) return failure('This file is not a JPEG.', 415)
-  const id = randomUUID()
-  const db = database()
-  db.prepare('INSERT INTO photos VALUES (?, ?, ?, ?, ?)').run(id, account.id, type, bytes, Date.now())
-  db.prepare('DELETE FROM photos WHERE account = ? AND id NOT IN (SELECT id FROM photos WHERE account = ? ORDER BY created DESC, rowid DESC LIMIT 40)').run(account.id, account.id)
-  return Response.json({ id }, { status: 201 })
+  return Response.json({ id: savePhoto(account.id, bytes) }, { status: 201 })
 }

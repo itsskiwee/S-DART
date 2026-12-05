@@ -1,0 +1,5 @@
+Model: TensorFlow.js COCO-SSD (SSDLite MobileNet V2)
+Package: @tensorflow-models/coco-ssd 2.2.3
+License: Apache License 2.0
+Upstream: https://github.com/tensorflow/tfjs-models/tree/master/coco-ssd
+Weights source: https://storage.googleapis.com/tfjs-models/savedmodel/ssdlite_mobilenet_v2/
