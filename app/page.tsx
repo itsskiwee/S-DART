@@ -7,13 +7,19 @@ import { flushSync } from 'react-dom'
 import { AccountForm } from './account-client'
 import { PhotoInbox } from './photo-inbox'
 import { CaptureControls } from './capture-controls'
+import { DropLink } from './drop-link'
 import type { Account } from './storage'
 import type { Editor } from 'tldraw'
 import { missions, score, total, type Entry } from './engine'
+import { evaluateChallenge } from './challenge.mjs'
+import { challengePrompts, promptThemes } from './challenge-prompts'
+import { LocalObjectScan } from './local-object-scan'
+import { CommunityHub } from './community-hub'
+import { DemoShowcase } from './demo-showcase'
 
 const Canvas = dynamic(() => import('./canvas'), { ssr: false, loading: () => <p>Opening workbench…</p> })
 const icons = [Sun, Sprout, Droplets, Leaf]
-const tabs = ['Missions', 'Design Lab', 'Leaderboard', 'Experimental Lab'] as const
+const tabs = ['Missions', 'Design Lab', 'Leaderboard', 'Community', 'Showcase Demo', 'Experimental Lab'] as const
 type Tab = typeof tabs[number]
 const rubric = ['Prototype tested', 'Uses recovered materials efficiently', 'Addresses the mission brief']
 
@@ -32,6 +38,18 @@ export default function Home() {
   const [title, setTitle] = useState('')
   const [notes, setNotes] = useState('')
   const [blueprint, setBlueprint] = useState('')
+  const [challengeMode, setChallengeMode] = useState(false)
+  const [nichePrompt, setNichePrompt] = useState('')
+  const [promptTheme, setPromptTheme] = useState('All themes')
+  const [creationIntent, setCreationIntent] = useState('Useful invention')
+  const [inventoryImage, setInventoryImage] = useState('')
+  const [challengeEvaluation, setChallengeEvaluation] = useState<any>(null)
+  const [assisted, setAssisted] = useState(false)
+  const [buildStatus, setBuildStatus] = useState('Proposed design')
+  const [measurement, setMeasurement] = useState('')
+  const [measurementSource, setMeasurementSource] = useState('Self-reported')
+  const [challengeEntries, setChallengeEntries] = useState<any[]>([])
+  const [iterations, setIterations] = useState<any[]>([])
   const [feedback, setFeedback] = useState('')
   const [status, setStatus] = useState('')
   const [busy, setBusy] = useState(false)
@@ -47,6 +65,7 @@ export default function Home() {
       setTab('Design Lab')
     }
     setName(localStorage.getItem('sdart-name') || '')
+    try { setChallengeEntries(JSON.parse(localStorage.getItem('sdart-challenge-entries') || '[]')) } catch {}
     setCaptureUrl(window.location.origin + '/capture')
     let active = true
     const refresh = () => {
@@ -67,6 +86,9 @@ export default function Home() {
       setTitle(draft.title || '')
       setNotes(draft.notes || '')
       setBlueprint(draft.blueprint || '')
+      const challenge = JSON.parse(localStorage.getItem('sdart-challenge-draft-' + mission.id) || '{}')
+      setNichePrompt(challenge.nichePrompt || '')
+      setIterations(challenge.iterations || [])
     } catch {}
   }, [mission.id])
   function saveDraft(nextTitle: string, nextNotes: string, nextBlueprint: string) {
@@ -74,6 +96,7 @@ export default function Home() {
     setNotes(nextNotes)
     setBlueprint(nextBlueprint)
     localStorage.setItem('sdart-draft-' + mission.id, JSON.stringify({ title: nextTitle, notes: nextNotes, blueprint: nextBlueprint }))
+    localStorage.setItem(`sdart-challenge-draft-${mission.id}`, JSON.stringify({ title: nextTitle, notes: nextNotes, blueprint: nextBlueprint, nichePrompt, iterations }))
   }
   function navigate(next: Tab, showMissions = false) {
     const update = () => {
@@ -98,6 +121,7 @@ export default function Home() {
       setChecks([false, false, false])
     }
     setMission(item)
+    setChallengeMode(true)
     navigate('Design Lab')
   }
   async function addPhoto(file: File) {
@@ -108,6 +132,7 @@ export default function Home() {
     const { placePhoto } = await import('./canvas')
     await placePhoto(instance, source, file)
     photo.current = source
+    setInventoryImage(source)
     setStatus('Photo added to the canvas.')
   }
   async function assist(mode: string) {
@@ -132,9 +157,74 @@ export default function Home() {
       }
       if (!response.ok) throw new Error(result.error)
       if (mode === 'blueprint') saveDraft(title, notes, result.text)
-      else setFeedback(result.text)
+      else { setFeedback(result.text); if (mode === 'idea') setAssisted(true) }
     } catch (error) { setStatus(error instanceof Error ? error.message : 'Assistance is unavailable.') }
     finally { setBusy(false) }
+  }
+  async function evaluateDesign() {
+    if (!editor.current || !title.trim() || notes.trim().length < 20) { setStatus('First sketch your own invention in tldraw and describe it in at least 20 characters.'); return }
+    if (!editor.current.getCurrentPageShapes().some(shape => shape.type === 'image')) { setStatus('Start with a photo of the discarded materials. Add it to the canvas, then sketch and describe what you want to make.'); return }
+    setBusy(true); setStatus('');
+    const previous = (() => { try { return JSON.parse(localStorage.getItem('sdart-challenge-entries') || '[]') } catch { return [] } })()
+    const words = new Set((notes.toLowerCase().match(/[a-z]{4,}/g) || []))
+    const comparisons = previous.filter((entry: any) => entry.mission === mission.id)
+    const similarity = comparisons.length ? Math.max(...comparisons.map((entry: any) => {
+      const other = new Set((String(entry.notes).toLowerCase().match(/[a-z]{4,}/g) || []));
+      return [...words].filter(word => other.has(word)).length / Math.max(1, new Set([...words, ...other]).size)
+    })) : 0
+    const rarity = Math.round(100 * (1 - similarity))
+    try {
+      const ids = editor.current.getCurrentPageShapeIds()
+      const snapshot = ids.size ? await editor.current.toImage([...ids], { format: 'jpeg', scale: 0.4 }) : null
+      const canvasImage = snapshot?.blob ? await asDataUrl(snapshot.blob) : photo.current
+      const response = await fetch('/api/assist', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: 'challenge-evaluate', prompt: `${nichePrompt || mission.brief}\nParticipant's aim: ${creationIntent}`, design: `${title}\n${notes}`, photo: canvasImage }) })
+      if (!response.ok) throw new Error('offline')
+      const result = await response.json()
+      const scores = result.scores
+      const evaluated = evaluateChallenge({ originality: rarity, resourcefulness: scores.resourcefulness, buildability: scores.buildability, usefulness: scores.usefulness, visualCoherence: scores.visualCoherence, comparisons: comparisons.length })
+      setChallengeEvaluation(evaluated); setFeedback(result.feedback); addCanvasNote(`AI feedback\n${result.feedback}`)
+      recordIteration(evaluated, result.feedback)
+    } catch {
+      const evaluated = evaluateChallenge({ originality: rarity, resourcefulness: Math.min(100, Math.round(notes.length / 2)), buildability: Math.min(100, Math.round((blueprint.length + 20) / 3)), usefulness: 50, visualCoherence: 50, comparisons: comparisons.length })
+      setChallengeEvaluation({ ...evaluated, provenance: 'Offline heuristic from your text only; no image understanding or AI evaluation.' })
+      setFeedback('Offline estimate uses your written notes only. It cannot assess the canvas or certify safety. Add a blueprint and refine your design.'); addCanvasNote('Offline feedback\nThis is a text-only estimate.');
+      recordIteration(evaluated, 'Offline text-only estimate')
+    } finally { setBusy(false) }
+  }
+  function recordIteration(evaluation: any, comment: string) {
+    const next = [...iterations, { createdAt: new Date().toISOString(), title, notes, evaluation, comment }]
+    setIterations(next)
+    localStorage.setItem(`sdart-challenge-draft-${mission.id}`, JSON.stringify({ title, notes, blueprint, nichePrompt, iterations: next }))
+  }
+  async function generateStructuredBlueprint() {
+    if (!notes.trim()) { setStatus('Add your own design notes before generating build steps.'); return }
+    setBusy(true)
+    try {
+      const response = await fetch('/api/assist', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: 'blueprint', prompt: `Return JSON only: {"materials":[],"tools":[],"steps":[],"test":"","assumptions":[]}. Do not invent measurements. Flag uncertainty and avoid hazardous procedures. Design: ${title}\n${notes}` }) })
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.error)
+      const parsed = JSON.parse(data.text.replace(/^```json\s*|```$/g, '').trim())
+      if (!Array.isArray(parsed.steps) || parsed.steps.some((step: any) => typeof step !== 'string')) throw new Error('Invalid blueprint')
+      saveDraft(title, notes, JSON.stringify(parsed, null, 2))
+    } catch {
+      saveDraft(title, notes, JSON.stringify({ materials: [], tools: [], steps: [`Review your sketch and identify the parts to reuse.`, `Arrange the parts without fastening them and check that the design serves the prompt.`, `Build a small prototype using only low-risk methods and confirmed dimensions.`], test: mission.test, assumptions: ['Confirm object materials, dimensions, and safe joining methods before building.'] }, null, 2))
+      setStatus('AI is unavailable. Added an editable offline blueprint template; confirm materials and dimensions yourself.')
+    }
+    finally { setBusy(false) }
+  }
+  function submitChallenge() {
+    if (!name.trim()) { setProfileOpen(true); setStatus('Set your display name to submit.'); return }
+    if (!challengeEvaluation || !title.trim() || !notes.trim() || !blueprint.trim()) { setStatus('Create your design, evaluate it, and add a blueprint before submitting.'); return }
+    const entry = { id: crypto.randomUUID(), mission: mission.id, author: name, title, notes, blueprint, prompt: nichePrompt, creationIntent, evaluation: challengeEvaluation, assisted, buildStatus, measurement: measurement.trim() || null, measurementSource: measurement.trim() ? measurementSource : null, iterations }
+    const next = [...challengeEntries, entry]
+    localStorage.setItem('sdart-challenge-entries', JSON.stringify(next)); setChallengeEntries(next)
+    setStatus('Challenge entry submitted to this browser’s leaderboard.')
+  }
+  async function addCanvasNote(text: string) {
+    if (!editor.current) return
+    const { createShapeId, toRichText } = await import('tldraw')
+    const bounds = editor.current.getViewportPageBounds()
+    editor.current.createShape({ id: createShapeId(), type: 'text', x: bounds.center.x, y: bounds.center.y, props: { richText: toRichText(text), w: 260, size: 's' } })
   }
   function submit() {
     if (!name.trim()) { setProfileOpen(true); setStatus('Set your display name, then submit again.'); return }
@@ -204,7 +294,7 @@ export default function Home() {
           </article>
           <div className="mission-register" aria-label="More missions">
             {missions.slice(1).map((item, index) => {
-              const Icon = icons[index + 1]
+              const Icon = icons[(index + 1) % icons.length]
               return <article key={item.id} className="register-entry">
                 <h3><button className="mission-choice" aria-expanded={highlight === item.id} aria-controls={'brief-' + item.id} onClick={() => setHighlight(highlight === item.id ? null : item.id)}>
                   <Icon size={22}/><strong>{item.title}</strong><small>{item.category}</small><ArrowDown size={17}/>
@@ -225,10 +315,13 @@ export default function Home() {
       {tab === 'Design Lab' && <section className="design-section">
         <button className="back" onClick={() => navigate('Missions', true)}><ArrowLeft size={16}/> Mission board</button>
         <FolioTitle title={mission.title} context="Design Lab">{mission.brief}</FolioTitle>
+        <div className="challenge-panel"><strong>One person’s trash. Your next creation.</strong><p>Start with what you found. Put a photo of your discarded materials on the canvas, then decide what they could become: a useful invention or a piece to show off. AI feedback is optional and comes after your own design.</p><div className="actions"><label className="outline upload"><Camera size={16}/> Photograph or choose materials<input type="file" accept="image/png,image/jpeg,image/webp" onChange={async event => { const file = event.target.files?.[0]; event.target.value = ''; if (!file) return; try { await addPhoto(file) } catch (error) { setStatus(error instanceof Error ? error.message : 'Could not add the photo.') } }} /></label></div>{inventoryImage && <LocalObjectScan source={inventoryImage} onDetections={items => { const list = items.map(item => `${item.class} (${Math.round(item.score * 100)}%)`).join(', '); const suggestion = `Local vision guesses: ${list}. Verify materials yourself.`; setNotes(previous => previous.includes('Local vision guesses:') ? previous.replace(/Local vision guesses:[^\n]*/, suggestion) : [previous, suggestion].filter(Boolean).join('\n')); void addCanvasNote(suggestion) }} />}<label>What do you want to make?<select value={creationIntent} onChange={event => setCreationIntent(event.target.value)}><option>Useful invention</option><option>Art or showcase piece</option><option>Something unexpected</option></select></label><details><summary>Want a mission or an idea starter?</summary><p>{challengePrompts.length} fictional classroom starters; they are not evidence or impact claims.</p><label>Browse prompt themes<select value={promptTheme} onChange={event => setPromptTheme(event.target.value)}><option>All themes</option>{promptThemes.map(theme => <option key={theme}>{theme}</option>)}</select></label><label>Ready-made idea starter<select value="" onChange={event => { const choice = challengePrompts.find(item => item.id === event.target.value); if (choice) setNichePrompt(choice.prompt) }}><option value="">Choose an optional starter…</option>{challengePrompts.filter(item => promptTheme === 'All themes' || item.theme === promptTheme).map(item => <option key={item.id} value={item.id}>{item.theme} · {item.level} — {item.prompt}</option>)}</select></label></details><label>Your idea or community need (optional)<input value={nichePrompt} onChange={event => { setNichePrompt(event.target.value); localStorage.setItem(`sdart-challenge-draft-${mission.id}`, JSON.stringify({ title, notes, blueprint, nichePrompt: event.target.value, iterations, creationIntent })) }} placeholder="What could these materials become?" /></label><div className="actions"><button className="outline" onClick={() => { setChallengeMode(false); setNichePrompt(''); setMission({ ...missions[0], id: 'free-build', title: 'Free build', brief: 'Invent something useful for your community from the objects you have.' }) }}>Free build</button><button className="outline" onClick={() => { setChallengeMode(true); setMission(missions[0]) }}>Community missions</button><button className="outline" disabled={busy} onClick={evaluateDesign}>Evaluate my design</button></div>{challengeEvaluation && <p role="status"><b>{challengeEvaluation.total}/100</b> · Originality {challengeEvaluation.originalityStatus === 'provisional' ? 'provisional: fewer than 3 comparable entries in this browser' : `compared with ${challengeEvaluation.comparisonCount} local submissions using text overlap`} · {challengeEvaluation.provenance}</p>}</div>
         {account?.username === '@esp32-lab' ? <section className="lab-capture" aria-labelledby="lab-capture-title">
           <div className="lab-room-strip"><h2 id="lab-capture-title">Shared ESP32 lab</h2><a href="#inbox-title">Open photo inbox <ArrowDown size={15}/></a></div>
-          <p>Take or choose a photo to send it to both devices.</p>
-          <CaptureControls/>
+          <div className="lab-capture-tools">
+            <div><p>Take or choose a photo to send it to both devices.</p><CaptureControls/></div>
+            <aside className="lab-drop-option" aria-label="Photo Drop for phones"><p>Sending from another device?</p><DropLink/></aside>
+          </div>
           <p className="capture-help">If the Wi-Fi sign-in window won’t open the picker, open <a href="http://192.168.4.1">the ESP32 portal</a> in Safari or Chrome and join there.</p>
         </section> : openedFromLab && accountChecked && <p className="lab-capture" role="status">The shared lab session is unavailable. Open <a href="http://192.168.4.1">the ESP32 portal</a> in your browser and select <strong>Open shared lab</strong> again.</p>}
         <div className="workbench">
@@ -239,7 +332,7 @@ export default function Home() {
             if (!file) return
             try { await addPhoto(file) }
             catch (error) { setStatus(error instanceof Error ? error.message : 'Could not add the photo.') }
-          }}/></label><button className="outline" disabled={busy} onClick={() => photo.current ? assist('scan') : setStatus('Add a photo first.')}>Identify materials</button></div>
+          }}/></label><button className="outline" disabled={!inventoryImage} onClick={() => document.getElementById('local-object-scan-title')?.scrollIntoView({ behavior: 'smooth', block: 'center' })}>Scan objects locally</button></div>
           <PhotoInbox key={(account?.id || 'guest') + '-' + mission.id} account={account} captureUrl={captureUrl} onSignIn={() => {
             setProfileOpen(true)
             window.scrollTo({ top: 0 })
@@ -247,22 +340,27 @@ export default function Home() {
           <div className="design-notes"><h2><PenTool size={21}/> Design notes</h2>
             <label>Invention name<input value={title} onChange={event => saveDraft(event.target.value, notes, blueprint)} maxLength={100}/></label>
             <label>Materials and design<textarea value={notes} onChange={event => saveDraft(title, event.target.value, blueprint)} placeholder="What did you salvage? How do the pieces fit together?" rows={5}/></label>
-            <div className="actions"><button className="outline" onClick={() => dictate(value => saveDraft(title, [notes, value].filter(Boolean).join(' '), blueprint), setStatus)}><Mic size={16}/> Dictate</button><button className="outline" disabled={busy} onClick={() => assist('review')}>Review design</button><button className="outline" disabled={busy} onClick={() => assist('idea')}>Explore a niche idea</button></div>
+            <div className="actions"><button className="outline" onClick={() => dictate(value => saveDraft(title, [notes, value].filter(Boolean).join(' '), blueprint), setStatus)}><Mic size={16}/> Dictate</button><button className="outline" disabled={busy} onClick={() => assist('review')}>AI design review · requires API key</button><button className="outline" disabled={busy} onClick={() => assist('idea')}>Optional AI idea · requires API key</button></div>
             {feedback && <div className="feedback"><p>{feedback}</p><button className="outline" onClick={() => speak(feedback)}><Volume2 size={16}/> Read aloud</button></div>}
             <label>Assembly blueprint<textarea value={blueprint} onChange={event => saveDraft(title, notes, event.target.value)} placeholder="Write the steps in the order someone else would build them." rows={6}/></label>
+            <div className="actions"><button className="outline" disabled={busy} onClick={generateStructuredBlueprint}>Generate structured blueprint</button></div>
             <div className="actions"><button className="outline" disabled={busy} onClick={() => assist('blueprint')}>{busy ? 'Working…' : 'Draft with AI'}</button>{blueprint && <button className="outline" onClick={() => setPreview(!preview)} aria-expanded={preview}>Preview blueprint</button>}</div>
             {preview && blueprint && <Blueprint text={blueprint}/>}
             <details className="test-note"><summary>Prototype test</summary><p>{mission.test}</p></details>
             <fieldset><legend>Submission evidence</legend>{rubric.map((label, index) => <label className="check" key={label}><input type="checkbox" checked={checks[index]} onChange={event => setChecks(checks.map((value, position) => position === index ? event.target.checked : value))}/>{label}</label>)}<label className="check"><input type="checkbox" checked={safe} onChange={event => setSafe(event.target.checked)}/>I reviewed the design for hazards.</label></fieldset>
             <button className="primary" onClick={submit}>Submit invention <ArrowRight size={17}/></button>
+            <section className="challenge-panel" aria-label="Challenge submission"><h2>Challenge build evidence</h2><label>Build status<select value={buildStatus} onChange={e => setBuildStatus(e.target.value)}><option>Proposed design</option><option>Physical build completed</option></select></label><label>Optional measurement<input value={measurement} onChange={e => setMeasurement(e.target.value)} placeholder="Value and unit; leave blank if not measured" /></label><label>Measurement source<select value={measurementSource} onChange={e => setMeasurementSource(e.target.value)}><option>Self-reported</option><option>Sensor-recorded</option></select></label><p>ESP32 readings are optional and do not affect your score.</p><p>AI assisted concept: {assisted ? 'Yes' : 'No'} · Iterations saved: {iterations.length}</p><button className="primary" onClick={submitChallenge}>Submit challenge entry</button></section>
           </div>
         </div>
       </section>}
       {tab === 'Leaderboard' && <section className="results-section"><FolioTitle title="Leaderboard" context="This browser">Originality counts for 40%, functionality 25%, material efficiency 20% and community usefulness 15%. Originality compares submission text in this browser. The other criteria use your submission checklist.</FolioTitle>
+        <section className="challenge-panel"><h2>Object Remix · local rankings</h2><p>Challenge score uses originality 35, resourcefulness 25, buildability 20, community usefulness and prompt fit 15, visual coherence 5. Entries are saved only in this browser and are not global multiplayer.</p>{challengeEntries.length ? <ol>{[...challengeEntries].sort((a,b) => b.evaluation.total-a.evaluation.total).map(entry => <li key={entry.id}><strong>{entry.title}</strong> — {entry.evaluation.total}/100 · {entry.author} · {entry.buildStatus}{entry.assisted ? ' · AI assisted' : ' · independent'}{entry.measurement && <small> · {entry.measurementSource}: {entry.measurement}</small>}<small> · {entry.evaluation.originalityStatus === 'provisional' ? 'Originality provisional' : `${entry.evaluation.comparisonCount} local comparisons`}</small></li>)}</ol> : <p>No challenge entries submitted in this browser yet.</p>}</section>
         {entries.length === 0 ? <div className="empty results-empty"><h2>No inventions submitted</h2><button className="primary" onClick={() => navigate('Missions')}>Choose a mission <ArrowRight size={17}/></button></div> :
           <table className="record-table"><thead><tr><th scope="col">Rank</th><th scope="col">Invention</th><th scope="col">Score / 100</th></tr></thead><tbody>{[...entries].sort((a, b) => total(b.scores) - total(a.scores)).map((entry, index) => <tr key={entry.id}><td>{index + 1}</td><td><button className="result-link" onClick={() => setSelected(entry)}>{entry.title}</button><small>{entry.author} · {missions.find(item => item.id === entry.mission)?.title}</small></td><td>{total(entry.scores)}</td></tr>)}</tbody></table>}
         {selected && <article className="feedback"><div className="section-head"><h2>{selected.title}</h2><button className="outline" onClick={() => setSelected(null)}>Close</button></div><p>{selected.description}</p><p>{['Originality', 'Functionality', 'Material efficiency', 'Community usefulness'].map((label, index) => label + ' ' + selected.scores[index] + '%').join(' · ')}</p><Blueprint key={selected.id} text={selected.description.split('\n\n').slice(1).join('\n\n')}/></article>}
       </section>}
+      {tab === 'Community' && <section className="results-section"><CommunityHub/></section>}
+      {tab === 'Showcase Demo' && <section className="results-section"><DemoShowcase/></section>}
       {tab === 'Experimental Lab' && <Experiment/>}
       {status && <div className="status" role="status">{status}<button onClick={() => setStatus('')} aria-label="Dismiss message">×</button></div>}
     </main>
