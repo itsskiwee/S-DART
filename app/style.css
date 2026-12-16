@@ -193,7 +193,7 @@ footer strong { font: 700 24px var(--display); color: var(--ink); }
 @media (max-width: 700px) {
   .header-inner { grid-template-columns: 1fr auto; padding-top: 10px; gap: 0 12px; }
   .profile-button { grid-column: 2; grid-row: 1; }
-  nav { grid-column: 1/-1; justify-content: space-between; gap: 8px; }
+  nav { grid-column: 1/-1; justify-content: center; gap: 8px; flex-wrap: wrap; }
   nav button { min-height: 45px; font-size: 13px; }
   .poster { padding-top: clamp(140px, 20svh, 205px); }
   .poster-type h1 { font-size: clamp(33px, 10.2vw, 69px); }
@@ -206,6 +206,8 @@ footer strong { font: 700 24px var(--display); color: var(--ink); }
 }
 @media (max-width: 460px) {
   .wordmark { font-size: 31px; }
+  nav { column-gap: 6px; row-gap: 0; }
+  nav button { padding-inline: 7px; font-size: 12px; }
   .mission-photo { min-height: 220px; }
   .mission-choice { grid-template-columns: 23px 1fr 18px; gap: 9px 10px; padding-block: 12px; }
   .mission-choice small { grid-column: 2; grid-row: 2; font-size: 13px; }
